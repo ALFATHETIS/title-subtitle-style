@@ -17,3 +17,10 @@ dependencies = [
 [[package]]
 name = "subtitle-style-core"
 version = "1.0.0"
+
+[[package]]
+name = "subtitle-style-vise"
+version = "1.0.0"
+dependencies = [
+ "subtitle-style-core",
+]

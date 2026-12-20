@@ -1,0 +1,16 @@
+# Subtitle Style for VISE (Windows runners: VODKA, LarpCity, CNF-Larp, DILIH, Jaxe and forks).
+# Build: cargo build --release --target x86_64-pc-windows-gnu -p subtitle-style-vise
+# and ship subtitle_style_vise.dll as plugins/subtitle-style.asi.
+[package]
+name = "subtitle-style-vise"
+description = "Subtitle Style as a VISE native plugin"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+subtitle-style-core = { path = "../core" }
