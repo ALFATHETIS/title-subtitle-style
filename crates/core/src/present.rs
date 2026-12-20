@@ -34,7 +34,7 @@ pub fn place(w: u32, h: u32, out_w: f32, out_h: f32, height: Height) -> (f32, f3
     ((out_w - w as f32) / 2.0, out_h * bottom(height) - h as f32)
 }
 
-/// Which picture: line, segment, settings change, screen height. A new key is a new picture.
+/// Which picture: its lines and segments, its newest line, settings change, screen height. A new key is a new picture.
 pub type Key = (u64, usize, u32, u32);
 
 /// The picture to show this frame and where.
@@ -46,13 +46,65 @@ pub struct Shown {
 }
 
 struct Line {
+    node: usize,
     id: u64,
     raw: String,
     segments: Vec<(f32, String)>,
     timer: LineTimer,
+    done: bool,
 }
 
-static LINE: Mutex<Option<Line>> = Mutex::new(None);
+/// The line of each of the game's subtitle boxes; the game can show two at once.
+#[derive(Default)]
+pub struct Lines {
+    list: Vec<Line>,
+}
+
+impl Lines {
+    /// Box `node` shows `raw`. The same text again changes nothing (a line that has ended stays
+    /// gone); new text replaces only that box's line. Whether the line is new.
+    pub fn set(&mut self, node: usize, raw: &str) -> bool {
+        if self.list.iter().any(|l| l.node == node && l.raw == raw) {
+            return false;
+        }
+        self.list.retain(|l| l.node != node);
+        self.list.push(Line {
+            node,
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
+            raw: raw.to_owned(),
+            segments: layout::segments(raw),
+            timer: LineTimer::default(),
+            done: false,
+        });
+        true
+    }
+
+    /// Moves every line's time on by `dt` seconds; the lines showing now as `(id, segment, text)`,
+    /// oldest first. Nothing shows while paused, and time stands still.
+    pub fn advance(&mut self, dt: f32, paused: bool, speaking: Option<bool>) -> Vec<(u64, usize, String)> {
+        let mut shown = Vec::new();
+        for l in self.list.iter_mut().filter(|l| !l.done) {
+            l.timer.advance(dt, paused, speaking);
+            if paused {
+                continue;
+            }
+            let elapsed = l.timer.shown;
+            let last_start = l.segments.last().map_or(0.0, |s| s.0);
+            if l.timer.ended(last_start + reading_time(current_segment(&l.segments, elapsed))) {
+                l.done = true;
+                continue;
+            }
+            let text = current_segment(&l.segments, elapsed);
+            if !text.trim().is_empty() {
+                let index = l.segments.iter().rposition(|(s, _)| *s <= elapsed).unwrap_or(0);
+                shown.push((l.id, index, text.to_owned()));
+            }
+        }
+        shown
+    }
+}
+
+static LINES: Mutex<Option<Lines>> = Mutex::new(None);
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 static RENDERED: Mutex<Option<(Key, Arc<raster::Image>)>> = Mutex::new(None);
 static SHOWING: Mutex<Option<(Key, Arc<raster::Image>)>> = Mutex::new(None);
@@ -79,19 +131,12 @@ pub fn draws_itself() -> bool {
     font_for(Weight::Normal).is_some()
 }
 
-/// The game shows a new subtitle line.
-pub fn new_line(raw: &str) {
-    let mut line = LINE.lock().unwrap_or_else(|e| e.into_inner());
-    if line.as_ref().is_some_and(|l| l.raw == raw) {
-        return;
+/// The game shows a subtitle line in its box `node`.
+pub fn new_line(node: usize, raw: &str) {
+    let mut lines = LINES.lock().unwrap_or_else(|e| e.into_inner());
+    if lines.get_or_insert_with(Lines::default).set(node, raw) {
+        timing::note_playing();
     }
-    *line = Some(Line {
-        id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
-        raw: raw.to_owned(),
-        segments: layout::segments(raw),
-        timer: LineTimer::default(),
-    });
-    timing::note_playing();
 }
 
 /// Draws `text` for a screen `out_w`×`out_h` in style `st`, or `None` without the game's font.
@@ -136,27 +181,21 @@ pub fn frame(out_w: f32, out_h: f32) -> Option<Shown> {
         return None;
     }
     let st = style::style();
-    let paused = timing::paused();
-    let (id, seg_index, text) = {
-        let mut line = LINE.lock().unwrap_or_else(|e| e.into_inner());
-        let l = line.as_mut()?;
-        l.timer.advance(dt, paused, timing::speaking());
-        if paused {
-            return None;
-        }
-        let elapsed = l.timer.shown;
-        let last_start = l.segments.last().map_or(0.0, |s| s.0);
-        if l.timer.ended(last_start + reading_time(current_segment(&l.segments, elapsed))) {
-            return None;
-        }
-        let text = current_segment(&l.segments, elapsed).to_owned();
-        let index = l.segments.iter().rposition(|(s, _)| *s <= elapsed).unwrap_or(0);
-        (l.id, index, text)
+    let shown = {
+        let mut lines = LINES.lock().unwrap_or_else(|e| e.into_inner());
+        lines.as_mut()?.advance(dt, timing::paused(), timing::speaking())
     };
-    if text.trim().is_empty() {
+    if shown.is_empty() {
         return None;
     }
-    let key = (id, seg_index, style::generation(), out_h as u32);
+    let text = shown.iter().map(|s| s.2.as_str()).collect::<Vec<_>>().join("\n");
+    let rows = {
+        let mut h = std::hash::DefaultHasher::new();
+        std::hash::Hash::hash(&shown.iter().map(|s| (s.0, s.1)).collect::<Vec<_>>(), &mut h);
+        std::hash::Hasher::finish(&h)
+    };
+    let newest = shown.iter().map(|s| s.0).max().unwrap_or(0);
+    let key = (rows, newest as usize, style::generation(), out_h as u32);
     let mut showing = SHOWING.lock().unwrap_or_else(|e| e.into_inner());
     if showing.as_ref().map(|s| s.0) != Some(key) {
         let ready = RENDERED.lock().unwrap_or_else(|e| e.into_inner()).take_if(|r| r.0 == key);
@@ -164,8 +203,8 @@ pub fn frame(out_w: f32, out_h: f32) -> Option<Shown> {
             Some(r) => *showing = Some(r),
             None => {
                 request(key, text, out_w, out_h, st);
-                // Keep the previous segment of the same line on screen while the next renders.
-                if showing.as_ref().is_none_or(|s| s.0.0 != id) {
+                // Keep the previous picture while the next renders, unless its newest line is gone.
+                if showing.as_ref().is_none_or(|s| !shown.iter().any(|l| l.0 as usize == s.0.1)) {
                     return None;
                 }
             }
@@ -204,6 +243,62 @@ mod tests {
     fn the_line_sits_centred_with_its_bottom_at_the_chosen_height() {
         assert_eq!(place(400, 60, 1920.0, 1080.0, Height::Normal), (760.0, 1080.0 * 0.92 - 60.0));
         assert!(place(400, 60, 1920.0, 1080.0, Height::Higher).1 < place(400, 60, 1920.0, 1080.0, Height::Normal).1);
+    }
+
+    fn texts(shown: &[(u64, usize, String)]) -> Vec<&str> {
+        shown.iter().map(|s| s.2.as_str()).collect()
+    }
+
+    #[test]
+    fn two_subtitle_boxes_show_both_lines() {
+        let mut lines = Lines::default();
+        lines.set(1, "Birinci");
+        lines.set(2, "Ikinci");
+        assert_eq!(texts(&lines.advance(0.1, false, None)), ["Birinci", "Ikinci"]);
+    }
+
+    #[test]
+    fn a_box_replaces_only_its_own_line() {
+        let mut lines = Lines::default();
+        lines.set(1, "A");
+        lines.set(2, "B");
+        lines.set(1, "C");
+        assert_eq!(texts(&lines.advance(0.1, false, None)), ["B", "C"]);
+    }
+
+    #[test]
+    fn a_finished_line_goes_and_the_other_stays() {
+        let mut lines = Lines::default();
+        lines.set(1, "A");
+        lines.advance(1.5, false, None);
+        lines.set(2, "B");
+        assert_eq!(texts(&lines.advance(1.0, false, None)), ["B"]);
+    }
+
+    #[test]
+    fn the_same_text_again_keeps_its_time() {
+        let mut lines = Lines::default();
+        lines.set(1, "A");
+        lines.advance(1.5, false, None);
+        lines.set(1, "A");
+        assert!(lines.advance(1.0, false, None).is_empty());
+    }
+
+    #[test]
+    fn a_finished_line_sent_again_does_not_come_back() {
+        let mut lines = Lines::default();
+        lines.set(1, "A");
+        lines.advance(2.5, false, None);
+        lines.set(1, "A");
+        assert!(lines.advance(0.1, false, None).is_empty());
+    }
+
+    #[test]
+    fn nothing_shows_while_paused_and_lines_wait() {
+        let mut lines = Lines::default();
+        lines.set(1, "A");
+        assert!(lines.advance(5.0, true, None).is_empty());
+        assert_eq!(texts(&lines.advance(0.1, false, None)), ["A"]);
     }
 
     #[test]

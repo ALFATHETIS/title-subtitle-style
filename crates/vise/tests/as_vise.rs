@@ -226,4 +226,26 @@ fn runs_as_a_vise_plugin() {
     // The voice stops: the line goes shortly after.
     SPEAKING.store(0, Ordering::SeqCst);
     assert!(play(0.7).is_empty(), "still drawn after the voice stopped");
+
+    // Two speakers in one line come in the game's colour markup: still ours, on two rows.
+    let span = |drawn: &[[f32; 4]]| drawn.iter().fold((f32::MAX, 0f32), |(t, b), r| (t.min(r[1]), b.max(r[1] + r[3])));
+    SPEAKING.store(2, Ordering::SeqCst);
+    let font = |c: &str, s: &str| format!("<FONT FACE = '$Font2' SIZE = '20' COLOR = '#{c}' LETTERSPACING = '0.000000' KERNING = '0'>{s}</FONT>");
+    let mut two = format!("{}<br>{}", font("B4B4B4", "Sevebilir miyim?"), font("FFFFFF", "Tabii ki, kızım.")).into_bytes();
+    two.resize(1100, 0);
+    unsafe { apply(node.as_ptr() as usize, 0, two.as_ptr() as usize, 1) };
+    assert_eq!(GIVEN_TEXT.lock().unwrap().as_deref(), Some(&b""[..]), "a two-speaker line went back to the game");
+    let (top2, bottom2) = span(&play(0.3));
+    assert!(bottom2 - top2 > 1.6 * (bottom - top), "not two rows: {top2}..{bottom2}");
+
+    // The other subtitle box shows its own line: both stay, the new one below.
+    let mut second = node.clone();
+    second[0x84..0x88].copy_from_slice(&0xa00b_6adeu32.to_le_bytes());
+    let mut third = b"Siktir git.".to_vec();
+    third.resize(1100, 0);
+    unsafe { apply(second.as_ptr() as usize, 0, third.as_ptr() as usize, 1) };
+    assert_eq!(GIVEN_TEXT.lock().unwrap().as_deref(), Some(&b""[..]));
+    let (top3, bottom3) = span(&play(0.3));
+    eprintln!("two rows {top2}..{bottom2}, three rows {top3}..{bottom3}");
+    assert!(top3 < top2 - 0.6 * (bottom - top) && (bottom3 - bottom2).abs() < 6.0, "both lines not kept: {top3}..{bottom3}");
 }

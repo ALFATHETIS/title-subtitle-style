@@ -19,8 +19,8 @@ pub const APPLY_TEXT_SITE_BYTES: [u8; 5] = [0xE8, 0x8E, 0xAB, 0x7A, 0x01];
 pub const SUBTITLE_NAME: u32 = 0x099D_99B5;
 /// The subtitle element's style words at `+0x58..+0x68`.
 pub const SUBTITLE_IDS: [u32; 4] = [1, 1, 1, 0];
-/// The longest text read from the game's buffer.
-const LONGEST: usize = 1024;
+/// The longest text read from the game's buffer (lines with colour markup run long).
+const LONGEST: usize = 4096;
 
 pub fn is_subtitle(name: u64, ids: [u32; 4]) -> bool {
     name as u32 == SUBTITLE_NAME && ids == SUBTITLE_IDS
@@ -30,6 +30,44 @@ pub fn is_subtitle(name: u64, ids: [u32; 4]) -> bool {
 pub fn parse_line(raw: &[u8]) -> Option<String> {
     let end = raw.iter().position(|&b| b == 0)?;
     (end > 0).then(|| String::from_utf8_lossy(&raw[..end]).into_owned())
+}
+
+/// The words of a line the game has put in its text markup: speaker colours (`<FONT …>`) gone,
+/// `<br>` as a new row, entities as their characters. Text without markup is returned as it is.
+pub fn plain_text(text: &str) -> String {
+    if !text.contains(['<', '&']) {
+        return text.to_owned();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find(['<', '&']) {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        if rest.starts_with('<') {
+            let Some(close) = rest.find('>') else { break };
+            let name = rest[1..close].trim_start_matches('/').split([' ', '/']).next().unwrap_or("");
+            if name.eq_ignore_ascii_case("br") {
+                out.push('\n');
+            }
+            rest = &rest[close + 1..];
+        } else {
+            let entity = [("&amp;", '&'), ("&lt;", '<'), ("&gt;", '>'), ("&quot;", '"'), ("&apos;", '\''), ("&#39;", '\''), ("&nbsp;", ' ')]
+                .into_iter()
+                .find(|(e, _)| rest.starts_with(e));
+            match entity {
+                Some((e, c)) => {
+                    out.push(c);
+                    rest = &rest[e.len()..];
+                }
+                None => {
+                    out.push('&');
+                    rest = &rest[1..];
+                }
+            }
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 /// The line in the game's text markup for the chosen colour and weight, its markup escaped.
@@ -67,11 +105,11 @@ pub unsafe fn on_apply_text(node: usize, text: usize) -> Option<*const u8> {
     }
     // SAFETY: the game's text buffer for this call, read up to its NUL within LONGEST bytes.
     let raw = unsafe { std::slice::from_raw_parts(text as *const u8, nul_within(text, LONGEST)?) };
-    let line = parse_line(raw)?;
-    if line.starts_with('<') {
+    let line = plain_text(&parse_line(raw)?);
+    if line.trim().is_empty() {
         return None;
     }
-    crate::present::new_line(&line);
+    crate::present::new_line(node, &line);
     if crate::present::draws_itself() {
         return Some(EMPTY.as_ptr());
     }
@@ -136,6 +174,41 @@ mod tests {
     fn other_elements_are_not_subtitles() {
         assert!(!is_subtitle(0xdca9_a448_e8ea_183f, [1, 1, 1, 0]));
         assert!(!is_subtitle(0xcce1_f246_099d_99b5, [1, 1, 3, 0]));
+    }
+
+    const TWO_SPEAKERS: &str = "<FONT FACE = '$Font2' SIZE = '20' COLOR = '#B4B4B4' LETTERSPACING = '0.000000' KERNING = '0'>Sevebilir miyim?</FONT><br><FONT FACE = '$Font2' SIZE = '20' COLOR = '#FFFFFF' LETTERSPACING = '0.000000' KERNING = '0'>Tabii ki, kizim.</FONT>";
+
+    #[test]
+    fn game_markup_becomes_plain_rows() {
+        assert_eq!(plain_text(TWO_SPEAKERS), "Sevebilir miyim?\nTabii ki, kizim.");
+    }
+
+    #[test]
+    fn every_break_tag_spelling_is_a_new_row() {
+        assert_eq!(plain_text("A<br/>B<BR>C<br />D"), "A\nB\nC\nD");
+    }
+
+    #[test]
+    fn markup_entities_become_their_characters() {
+        assert_eq!(plain_text("A &amp; B &lt;3&gt; &quot;x&quot; &apos;y&apos;&nbsp;z"), "A & B <3> \"x\" 'y' z");
+    }
+
+    #[test]
+    fn plain_text_is_kept_as_it_is() {
+        assert_eq!(plain_text("Selam.~n~Naber?"), "Selam.~n~Naber?");
+    }
+
+    #[test]
+    fn a_marked_up_subtitle_is_taken_over() {
+        let mut node = vec![0u8; 0x100];
+        node[0x80..0x88].copy_from_slice(&0xa00b_6ade_099d_99b5u64.to_le_bytes());
+        for (i, w) in SUBTITLE_IDS.iter().enumerate() {
+            node[0x58 + 4 * i..0x5c + 4 * i].copy_from_slice(&w.to_le_bytes());
+        }
+        let text = format!("{TWO_SPEAKERS}\0").into_bytes();
+        // SAFETY: a fake node and text buffer that outlive the call.
+        let given = unsafe { on_apply_text(node.as_ptr() as usize, text.as_ptr() as usize) };
+        assert!(given.is_some(), "a two-speaker line was handed back to the game");
     }
 
     #[test]

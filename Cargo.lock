@@ -8,7 +8,7 @@ version = "0.3.0"
 
 [[package]]
 name = "subtitle-style"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "pengvin-mod",
  "subtitle-style-core",
@@ -16,11 +16,11 @@ dependencies = [
 
 [[package]]
 name = "subtitle-style-core"
-version = "1.0.0"
+version = "1.0.1"
 
 [[package]]
 name = "subtitle-style-vise"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "subtitle-style-core",
 ]
