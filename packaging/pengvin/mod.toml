@@ -1,0 +1,6 @@
+name = "Subtitle Style"
+version = "1.0.0"
+author = "Subtitle Style contributors"
+description = "Subtitles only, in the game's own font: weight, outline, colour, size, background box, shadow and height (game 1.0.2.1)."
+library = "libsubtitle_style.so"
+enabled = true
