@@ -3,5 +3,17 @@
 version = 4
 
 [[package]]
+name = "pengvin-mod"
+version = "0.3.0"
+
+[[package]]
+name = "subtitle-style"
+version = "1.0.0"
+dependencies = [
+ "pengvin-mod",
+ "subtitle-style-core",
+]
+
+[[package]]
 name = "subtitle-style-core"
 version = "1.0.0"

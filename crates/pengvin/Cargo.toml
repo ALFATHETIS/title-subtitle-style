@@ -1,0 +1,16 @@
+# Subtitle Style for PengVIn (Linux): a native PengVIn mod. Drop the packaged folder into
+# PengVIn's mods folder.
+[package]
+name = "subtitle-style"
+description = "Subtitle Style for PengVIn"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+subtitle-style-core = { path = "../core" }
+pengvin-mod = { path = "../../vendor/pengvin-mod" }
